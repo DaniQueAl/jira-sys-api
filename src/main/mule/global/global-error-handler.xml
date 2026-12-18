@@ -1,0 +1,131 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!--
+        MANEJO CENTRALIZADO DE ERRORES jira-sys-api (I-07 seccion 5).
+        Cada bloque solo define vars.errorInfo {status, code, title, detalle, parameter};
+        el cuerpo { meta, errors[] } se arma en un solo lugar: dwl/error-response.dwl.
+        El error de Jira NUNCA se reenvia al consumidor (I-07 5: "El error de Jira no se reenvia").
+    -->
+    <error-handler name="global-error-handler">
+
+        <!-- ===== Contrato (APIkit) ===== -->
+        <on-error-propagate type="APIKIT:BAD_REQUEST" logException="false" doc:name="400 BAD_REQUEST">
+            <ee:transform doc:name="errorInfo desde APIkit">
+                <ee:variables>
+                    <ee:set-variable variableName="errorInfo"><![CDATA[%dw 2.0
+import * from dwl::Common
+output application/java
+---
+fromApikitBadRequest(error.description)]]></ee:set-variable>
+                </ee:variables>
+            </ee:transform>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+        <on-error-propagate type="APIKIT:NOT_FOUND" logException="false" doc:name="404 NOT_FOUND">
+            <set-variable variableName="errorInfo" value='#[{status: 404, code: "NOT_FOUND", title: "Recurso no encontrado.", detalle: "Revise la ruta de la solicitud."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+        <on-error-propagate type="APIKIT:METHOD_NOT_ALLOWED" logException="false" doc:name="405 METHOD_NOT_ALLOWED">
+            <set-variable variableName="errorInfo" value='#[{status: 405, code: "METHOD_NOT_ALLOWED", title: "Metodo no permitido.", detalle: "Solo se permite POST. Contacte a soporte."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+        <on-error-propagate type="APIKIT:NOT_ACCEPTABLE" logException="false" doc:name="406 NOT_ACCEPTABLE">
+            <set-variable variableName="errorInfo" value='#[{status: 406, code: "NOT_ACCEPTABLE", title: "Formato no aceptado.", detalle: "Use Accept: application/json."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+        <on-error-propagate type="APIKIT:UNSUPPORTED_MEDIA_TYPE" logException="false" doc:name="415 UNSUPPORTED_MEDIA_TYPE">
+            <set-variable variableName="errorInfo" value='#[{status: 415, code: "UNSUPPORTED_MEDIA_TYPE", title: "Formato no soportado.", detalle: "Use Content-Type: application/json."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Reglas de negocio (vars.errorInfo ya viene armado desde el orquestador) ===== -->
+        <on-error-propagate type="APP:VALIDATION" logException="false" doc:name="400/422 Negocio">
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Origen Jira: timeout (I-07 5.3: sin reintento automatico en creacion) ===== -->
+        <on-error-propagate type="HTTP:TIMEOUT, JIRA:TIMEOUT" logException="true" doc:name="504 ORIGIN_TIMEOUT">
+            <set-variable variableName="errorInfo" value='#[{status: 504, code: "ORIGIN_TIMEOUT", title: "Tiempo de espera agotado.", detalle: "Jira no respondio dentro del tiempo maximo de espera. Verifique si el ticket fue creado antes de reintentar."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Origen Jira: conectividad / no disponible (conector Jira Cloud) ===== -->
+        <on-error-propagate type="HTTP:CONNECTIVITY, HTTP:SERVICE_UNAVAILABLE, HTTP:RETRY_EXHAUSTED, JIRA:CONNECTIVITY, JIRA:SERVICE_UNAVAILABLE" logException="true" doc:name="502 ORIGIN_ERROR">
+            <set-variable variableName="errorInfo" value='#[{status: 502, code: "ORIGIN_ERROR", title: "Error del sistema de origen.", detalle: "No fue posible comunicarse con Jira. Intente nuevamente."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Origen Jira: credenciales rechazadas (conector Jira Cloud) ===== -->
+        <on-error-propagate type="JIRA:UNAUTHORIZED" logException="true" doc:name="502 ORIGIN_ERROR (credenciales Jira)">
+            <set-variable variableName="errorInfo" value='#[{status: 502, code: "ORIGIN_ERROR", title: "Error del sistema de origen.", detalle: "No fue posible autenticarse contra Jira. Contacte a soporte."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Origen Jira: ticket no existe ===== -->
+        <on-error-propagate type="JIRA:NOT_FOUND" logException="false" doc:name="404 NOT_FOUND (Jira)">
+            <set-variable variableName="errorInfo" value='#[{status: 404, code: "NOT_FOUND", title: "Ticket no encontrado.", detalle: "El ticket indicado no existe en Jira.", parameter: "issueKey"}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Origen Jira: datos rechazados por Jira (400) =====
+             El conector Jira implementa ErrorMessageAwareException: el body de la
+             respuesta de Jira viaja en error.errorMessage.payload (jiraMessages/jiraErrors).
+             Se mapea a 400 BAD_REQUEST (problema de datos del incidente, no del origen)
+             y los mensajes de Jira se adjuntan para que lleguen al consumidor final. -->
+        <on-error-propagate type="JIRA:BAD_REQUEST" logException="true" doc:name="400 BAD_REQUEST (datos rechazados por Jira)">
+            <ee:transform doc:name="errorInfo + mensajes de Jira">
+                <ee:variables>
+                    <ee:set-variable variableName="errorInfo"><![CDATA[%dw 2.0
+import * from dwl::Common
+output application/java
+var raw = error.errorMessage.payload default {}
+var jiraBody = if (raw is String) (read(raw, "application/json") default {}) else (raw default {})
+---
+errorInfo(400, "BAD_REQUEST", "Solicitud invalida.", "Jira rechazo los datos del incidente. Revise los mensajes de validacion.")
+++ {
+    jiraMessages: ((jiraBody.jiraMessages default jiraBody.errorMessages default []) map ($ as String)),
+    jiraErrors: (jiraBody.jiraErrors default jiraBody.errors default {})
+}]]></ee:set-variable>
+                </ee:variables>
+            </ee:transform>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Origen Jira: rate limit (429) ===== -->
+        <on-error-propagate type="JIRA:TOO_MANY_REQUESTS" logException="true" doc:name="502 ORIGIN_ERROR (rate limit Jira)">
+            <set-variable variableName="errorInfo" value='#[{status: 502, code: "ORIGIN_ERROR", title: "Error del sistema de origen.", detalle: "Jira limito la cantidad de solicitudes. Intente nuevamente en unos minutos."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Origen Jira: error del servidor de Jira (5xx) ===== -->
+        <on-error-propagate type="JIRA:SERVER_ERROR" logException="true" doc:name="502 ORIGIN_ERROR (servidor Jira)">
+            <set-variable variableName="errorInfo" value='#[{status: 502, code: "ORIGIN_ERROR", title: "Error del sistema de origen.", detalle: "Jira informo un problema al procesar la solicitud."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+
+        <!-- ===== Cualquier otro error: sin detalle interno ===== -->
+        <on-error-propagate type="ANY" logException="true" doc:name="500 INTERNAL_ERROR">
+            <set-variable variableName="errorInfo" value='#[{status: 500, code: "INTERNAL_ERROR", title: "No fue posible procesar la solicitud.", detalle: "Intente nuevamente. Si persiste, contacte a soporte."}]'/>
+            <flow-ref name="build-error-response-subflow"/>
+        </on-error-propagate>
+    </error-handler>
+
+    <sub-flow name="build-error-response-subflow">
+        <set-variable variableName="httpStatus" value="#[vars.errorInfo.status default 500]" doc:name="httpStatus"/>
+        <ee:transform doc:name="Error estandar { meta, errors[] }">
+            <ee:message>
+                <ee:set-payload resource="dwl/error-response.dwl"/>
+            </ee:message>
+        </ee:transform>
+        <logger level="ERROR" category="${api.name}.audit" doc:name="Log error"
+                message='#[write({event: "ERROR", correlationId: correlationId, numeroCaso: vars.audit.numeroCaso, issueKey: vars.audit.issueKey, status: vars.httpStatus, code: vars.errorInfo.code, muleError: (error.errorType.namespace default "") ++ ":" ++ (error.errorType.identifier default "")}, "application/json", {indent: false})]'/>
+    </sub-flow>
+
+</mule>

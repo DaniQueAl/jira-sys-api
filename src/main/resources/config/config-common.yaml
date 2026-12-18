@@ -1,0 +1,8 @@
+# Properties common to ALL environments (jira-sys-api, I-07).
+# Environment-specific values go in config-<env>.yaml; sensitive values in config-secure-<env>.yaml
+
+api:
+  name: "jira-sys-api"
+  version: "v1"
+  fullVersion: "1.0.0"
+  basePath: "/api/v1"

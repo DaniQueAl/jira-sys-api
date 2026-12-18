@@ -1,0 +1,1076 @@
+# =============================================================================
+# jira-sys-api — System API para Jira Cloud (Integración I-07 Transbank)
+# =============================================================================
+# Contrato OAS 3.0.0 de la System API que desacopla el acceso a Jira Cloud
+# desde la capa Process (clientes-prc-api). Estilo basado en la librería
+# común mulesoft-oas-library y en los contratos crm-clientes-exp-api /
+# clientes-prc-api (estructura canónica meta + data + errors[]).
+#
+# Operaciones (desacopladas para orquestación individual desde la PRC):
+#   1. POST /incidentes                      -> crea el ticket en Jira (201)
+#   2. POST /incidentes/{issueKey}/adjuntos  -> sube UN adjunto (201)
+#
+# Decisión de diseño adjuntos: JSON con fileName + mimeType + contenidoBase64
+# (estándar JSON de la suite; multipart/form-data queda como alternativa si
+# los archivos superan el tamaño razonable — punto abierto S5 del I-07).
+#
+# Operaciones de escritura: NO se aplican reintentos automáticos hacia Jira.
+# =============================================================================
+openapi: 3.0.0
+info:
+  title: jira-sys-api
+  version: 1.0.0
+  description: >
+    System API para el acceso estable a Jira Cloud (Integración I-07 Transbank).
+    Encapsula la creación de tickets de incidente y la carga de adjuntos hacia
+    Jira, desacoplando la creación del ticket de la carga de cada adjunto para
+    que la capa de proceso (clientes-prc-api) orqueste la subida individual y
+    construya el 207 Multi-Status ante fallos parciales.
+
+    Reglas de negocio (criterios de aceptación I-07):
+    - Operaciones de escritura: no se aplican reintentos automáticos hacia Jira.
+    - Los errores de origen Jira (500/502/504) se traducen al modelo estándar
+      { meta, errors[] } sin exponer detalles internos de Jira.
+    - Los catálogos (proyectoJira, tipoTicket, clienteAfectado, tipoMitigante,
+      servicioAfectado) se validan antes de invocar a Jira (422).
+  contact:
+    name: Equipo MuleSoft Transbank
+  license:
+    name: Proprietary - Internal use only
+servers:
+  - url: https://{host}/api/v1
+    description: Servidor local de System API Jira
+    variables:
+      host:
+        default: localhost
+tags:
+  - name: Incidentes
+    description: I-07 Creación de tickets de incidente y carga de adjuntos en Jira
+  - name: Health
+    description: Monitoreo operativo del microservicio en CloudHub 2.0
+paths:
+  /incidentes:
+    post:
+      tags:
+        - Incidentes
+      summary: I-07.op1 Crear ticket de incidente en Jira
+      description: >
+        Crea un ticket de incidente en Jira Cloud a partir de los campos del Case
+        de Salesforce ya validados por la capa de proceso. Arma el payload nativo
+        de Jira (ADF para textos, customfields homologados y Servicio Afectado
+        jerárquico) y devuelve el issueKey generado. Operación de escritura: no se
+        aplican reintentos automáticos hacia Jira (ante timeout el ticket puede
+        haberse creado sin que se reciba el issueKey).
+      operationId: createIncidente
+      security:
+        - ClientIdAuth: []
+      parameters:
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/IncidenteJiraRequest'
+            examples:
+              creacionIncidente:
+                summary: Creación de ticket de incidente
+                value:
+                  numeroCaso: '00001234'
+                  proyectoJira: SERINCIPRU
+                  tipoTicket: Incidente
+                  resumen: Falla en abono de crédito a comercios Pyme
+                  descripcion: Desde las 03:00 los abonos de crédito de comercios Pyme no se están registrando en la liquidación.
+                  servicioAfectado:
+                    nivel1: PORTAL PRIVADO
+                    nivel2: TRANSACCIONES
+                    nivel3: LIQUIDACIÓN DE ABONOS
+                  impactos: Aprox. 1.200 comercios sin abono de crédito.
+                  clienteAfectado: PSP
+                  tipoMitigante: Operacional
+                  descripcionMitigante: Reinicio del servicio de liquidación a las 05:30.
+                  fechaOcurrenciaIni: '2026-11-27T03:00:00-03:00'
+                  fechaOcurrenciaFin: '2026-11-27T05:30:00-03:00'
+      responses:
+        '201':
+          description: Ticket creado exitosamente en Jira (issueKey generado).
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidenteJiraCreatedResponse'
+              examples:
+                creado:
+                  summary: Ticket creado en Jira
+                  value:
+                    meta:
+                      _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                      _rqDateTime: '2026-12-04T10:15:30'
+                      _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                      _version: 1.0.0
+                    data:
+                      issueKey: SERINCIPRU-123
+                      issueId: '10042'
+                      self: https://transbank.atlassian.net/rest/api/3/issue/10042
+                      enlaceTicket: https://transbank.atlassian.net/browse/SERINCIPRU-123
+                      fechaCreacion: '2026-12-04T10:15:30-03:00'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/OriginError'
+        '504':
+          $ref: '#/components/responses/OriginTimeout'
+  /incidentes/{issueKey}/adjuntos:
+    post:
+      tags:
+        - Incidentes
+      summary: I-07.op2 Cargar un adjunto al ticket de incidente
+      description: >
+        Sube UN archivo adjunto al ticket indicado. La capa de proceso invoca esta
+        operación una vez por archivo (descargando el contenido de Salesforce y
+        enviándolo en base64) para orquestar la subida individual y construir el
+        207 Multi-Status ante fallos parciales. Responde 201 con la confirmación
+        del archivo cargado. Operación de escritura sin reintentos automáticos.
+      operationId: addAdjunto
+      security:
+        - ClientIdAuth: []
+      parameters:
+        - name: issueKey
+          in: path
+          required: true
+          description: Key del ticket de Jira retornado en la creación (ej. SERINCIPRU-123).
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 255
+            pattern: ^[A-Za-z][A-Za-z0-9]*-[0-9]+$
+          example: SERINCIPRU-123
+        - $ref: '#/components/parameters/CorrelationId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/AdjuntoJiraRequest'
+            examples:
+              cargaAdjunto:
+                summary: Carga de un archivo adjunto
+                value:
+                  contentVersionId: 068Hn00000XyZabIAF
+                  fileName: captura.png
+                  mimeType: image/png
+                  contenidoBase64: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+      responses:
+        '201':
+          description: Archivo cargado exitosamente en Jira.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdjuntoJiraCreatedResponse'
+              examples:
+                cargado:
+                  summary: Adjunto cargado en Jira
+                  value:
+                    meta:
+                      _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                      _rqDateTime: '2026-12-04T10:15:30'
+                      _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                      _version: 1.0.0
+                    data:
+                      contentVersionId: 068Hn00000XyZabIAF
+                      fileName: captura.png
+                      estado: OK
+                      idAdjunto: '10100'
+                      fechaCarga: '2026-12-04T10:15:35-03:00'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/OriginError'
+        '504':
+          $ref: '#/components/responses/OriginTimeout'
+  /incidentes/{issueKey}:
+    get:
+      tags:
+        - Incidentes
+      summary: I-07.op3 Consultar un ticket de incidente en Jira
+      description: >
+        Consulta un ticket de incidente en Jira por su key y devuelve los campos
+        mínimos para que Salesforce sincronice el estado del caso (estado,
+        resolución, asignado) más el enlace navegable. Endpoint de consulta y
+        prueba de conectividad contra Jira (patrón test-api-5 Get Issue).
+      operationId: getIncidente
+      security:
+        - ClientIdAuth: []
+      parameters:
+        - name: issueKey
+          in: path
+          required: true
+          description: Key del ticket de Jira (ej. SERINCIPRU-123).
+          schema:
+            type: string
+            minLength: 3
+            maxLength: 255
+            pattern: ^[A-Za-z][A-Za-z0-9]*-[0-9]+$
+          example: SERINCIPRU-123
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Ticket consultado exitosamente en Jira.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IncidenteJiraGetResponse'
+              examples:
+                consultado:
+                  summary: Ticket consultado en Jira
+                  value:
+                    meta:
+                      _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                      _rqDateTime: '2026-12-04T10:15:30'
+                      _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                      _version: 1.0.0
+                    data:
+                      issueKey: SERINCIPRU-123
+                      statusId: '10001'
+                      statusName: Abierto
+                      statusCategory: new
+                      updated: '2026-12-04T10:20:00.000-0300'
+                      assignee: Santiago Perez
+                      enlaceTicket: https://transbank.atlassian.net/browse/SERINCIPRU-123
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/OriginError'
+        '504':
+          $ref: '#/components/responses/OriginTimeout'
+  /createmeta:
+    get:
+      tags:
+        - Incidentes
+      summary: I-07.op4 Consultar metadatos de creación de tickets en Jira
+      description: >
+        Devuelve los campos del formulario de creación de tickets de Jira para el
+        proyecto y tipo indicados (obligatoriedad, tipo de dato y valores
+        permitidos de cada campo). Endpoint de consulta y prueba de conectividad
+        (patrón test-api-5 Get Create Issue Meta). No modifica datos en Jira.
+      operationId: getCreatemeta
+      security:
+        - ClientIdAuth: []
+      parameters:
+        - name: proyecto
+          in: query
+          required: false
+          description: Key del proyecto de Jira. Si se omite se usa el valor por defecto (SERINCIPRU).
+          schema:
+            type: string
+            example: SERINCIPRU
+        - name: tipoTicket
+          in: query
+          required: false
+          description: Nombre del tipo de ticket. Si se omite se usa el valor por defecto.
+          schema:
+            type: string
+            example: Incidente
+        - $ref: '#/components/parameters/CorrelationId'
+      responses:
+        '200':
+          description: Formulario de creación obtenido desde Jira.
+          headers:
+            X-Correlation-ID:
+              $ref: '#/components/headers/CorrelationIdHeader'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreatemetaResponse'
+              examples:
+                formulario:
+                  summary: Formulario de creación de incidente
+                  value:
+                    meta:
+                      _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                      _rqDateTime: '2026-12-04T10:15:30'
+                      _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                      _version: 1.0.0
+                    data:
+                      proyecto:
+                        id: '10000'
+                        key: SERINCIPRU
+                        name: Servicio Incidentes Prueba
+                      tipoTicket:
+                        id: '10002'
+                        name: Incidente
+                      totalCampos: 24
+                      campos:
+                        - id: summary
+                          nombre: Summary
+                          obligatorio: true
+                          tipo: string
+                        - id: customfield_11232
+                          nombre: Cliente Afectado
+                          obligatorio: true
+                          tipo: array
+                          valoresPermitidos:
+                            - id: '11832'
+                            - value: PSP
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '422':
+          $ref: '#/components/responses/UnprocessableEntity'
+        '429':
+          $ref: '#/components/responses/TooManyRequests'
+        '500':
+          $ref: '#/components/responses/InternalServerError'
+        '502':
+          $ref: '#/components/responses/OriginError'
+        '504':
+          $ref: '#/components/responses/OriginTimeout'
+components:
+  securitySchemes:
+    ClientIdAuth:
+      type: apiKey
+      in: header
+      name: client_id
+      description: >
+        Autenticación interna entre capas vía política "Client ID enforcement"
+        de API Manager. El consumidor debe enviar ambos headers en cada request:
+        `client_id: <client id>` y `client_secret: <client secret>`.
+  parameters:
+    CorrelationId:
+      name: X-Correlation-ID
+      in: header
+      required: true
+      description: >
+        Identificador de correlación obligatorio propagado desde la capa de
+        experiencia para trazar la interacción completa a través de sistemas,
+        logs y monitoreo.
+      schema:
+        type: string
+        format: uuid
+        example: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+  headers:
+    CorrelationIdHeader:
+      description: >
+        Correlation identifier of the request, returned in every response so the
+        consumer can trace the full interaction across systems and logs.
+      schema:
+        type: string
+        format: uuid
+        example: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+  schemas:
+    Meta:
+      type: object
+      description: Metadatos canónicos de respuesta Transbank.
+      required:
+        - _msgId
+        - _rqDateTime
+        - _transactionId
+        - _version
+      properties:
+        _msgId:
+          type: string
+          description: Identificador único del mensaje de respuesta.
+          example: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+        _rqDateTime:
+          type: string
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$'
+          description: Fecha/hora de la respuesta (yyyy-MM-ddTHH:mm:ss, hora local America/Santiago).
+          example: '2026-12-04T10:15:30'
+        _transactionId:
+          type: string
+          description: Identificador de la transacción de negocio.
+          example: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+        _version:
+          type: string
+          description: Versión del contrato de salida.
+          example: 1.0.0
+    ErrorSource:
+      type: object
+      description: Ubicación del campo que originó el error.
+      properties:
+        parameter:
+          type: string
+          description: Nombre del campo/parámetro afectado.
+          example: clienteAfectado
+    ErrorDetail:
+      type: object
+      required:
+        - code
+        - status
+        - title
+        - detail
+      properties:
+        code:
+          type: string
+          description: Código de error del catálogo homologado.
+          example: VALUE_NOT_ALLOWED
+        status:
+          type: integer
+          description: Código HTTP del error.
+          example: 422
+        title:
+          type: string
+          description: Título corto del error.
+          example: Valor fuera de catálogo
+        detail:
+          type: string
+          description: Detalle humano del error.
+          example: El valor recibido no pertenece al catálogo de cliente afectado.
+        source:
+          $ref: '#/components/schemas/ErrorSource'
+        jiraMessages:
+          type: array
+          description: Mensajes de validación devueltos por Jira (solo cuando Jira rechaza los datos del incidente).
+          items:
+            type: string
+          example:
+            - Los siguientes campos son obligatorios: Cliente Afectado, Description
+        jiraErrors:
+          type: object
+          description: Errores por campo devueltos por Jira (solo cuando Jira rechaza los datos del incidente).
+          additionalProperties: true
+    TransbankErrorResponse:
+      type: object
+      description: Estructura de error estándar de Transbank.
+      required:
+        - meta
+        - errors
+      properties:
+        meta:
+          $ref: '#/components/schemas/Meta'
+        errors:
+          type: array
+          minItems: 1
+          items:
+            $ref: '#/components/schemas/ErrorDetail'
+    HealthResponse:
+      type: object
+      required:
+        - status
+        - service
+        - version
+        - timestamp
+      properties:
+        status:
+          type: string
+          enum:
+            - UP
+            - DOWN
+          example: UP
+        service:
+          type: string
+          example: jira-sys-api
+        version:
+          type: string
+          example: 1.0.0
+        timestamp:
+          type: string
+          pattern: '^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$'
+          description: Fecha/hora del health check (sin zona, patrón estándar meta).
+          example: '2026-12-10T10:15:30'
+    IncidenteServicioAfectado:
+      type: object
+      description: Niveles del catálogo de Servicio Afectado (customfield_11556 de Jira, hasta 3 niveles). La System API arma el path y el value a partir de los niveles.
+      required:
+        - nivel1
+      properties:
+        nivel1:
+          type: string
+          description: Primer nivel del catálogo (obligatorio, debe existir en el catálogo).
+          example: PORTAL PRIVADO
+        nivel2:
+          type: string
+          description: Segundo nivel del catálogo (opcional, debe ser hijo de nivel1).
+          example: TRANSACCIONES
+        nivel3:
+          type: string
+          description: Tercer nivel del catálogo (opcional, se une con los niveles anteriores).
+          example: LIQUIDACIÓN DE ABONOS
+    IncidenteJiraRequest:
+      type: object
+      required:
+        - numeroCaso
+        - proyectoJira
+        - tipoTicket
+        - resumen
+        - descripcion
+        - servicioAfectado
+        - impactos
+        - clienteAfectado
+        - tipoMitigante
+        - fechaOcurrenciaIni
+        - fechaOcurrenciaFin
+      properties:
+        numeroCaso:
+          type: string
+          description: Número del Case de Salesforce (solo para trazabilidad/logs).
+          example: '00001234'
+        proyectoJira:
+          type: string
+          description: Key del proyecto de Jira. Debe estar en la lista permitida (422 VALUE_NOT_ALLOWED).
+          example: SERINCIPRU
+        tipoTicket:
+          type: string
+          description: Tipo de ticket de Jira. Debe estar permitido para el proyecto (422 VALUE_NOT_ALLOWED).
+          example: Incidente
+        resumen:
+          type: string
+          description: Resumen del incidente (una sola línea, máximo 255 caracteres).
+          maxLength: 255
+          example: Falla en abono de crédito a comercios Pyme
+        descripcion:
+          type: string
+          description: Descripción del incidente (texto plano; la System API lo convierte a ADF para Jira).
+          example: Desde las 03:00 los abonos de crédito de comercios Pyme no se están registrando en la liquidación.
+        servicioAfectado:
+          $ref: '#/components/schemas/IncidenteServicioAfectado'
+        impactos:
+          type: string
+          description: Impactos del incidente (la System API lo convierte a ADF).
+          example: Aprox. 1.200 comercios sin abono de crédito.
+        clienteAfectado:
+          type: string
+          description: 'Cliente afectado (customfield_11232). Valores del catálogo: Mas de un segmento, PSP, Corporaciones, Micro empresas, Ecommerce, Empresa Pyme, Grandes empresas, Medianas empresas, Emisores - Procesadores, Marca, Interno (422 VALUE_NOT_ALLOWED).'
+          example: PSP
+        tipoMitigante:
+          type: string
+          description: 'Tipo mitigante (customfield_11234). Valores del catálogo: Operacional, Sistemico, Accion Preventiva, No Aplica (422 VALUE_NOT_ALLOWED).'
+          example: Operacional
+        descripcionMitigante:
+          type: string
+          description: Descripción de la mitigación (opcional; la System API lo convierte a ADF).
+          example: Reinicio del servicio de liquidación a las 05:30.
+        fechaOcurrenciaIni:
+          type: string
+          format: date-time
+          description: Fecha/hora de inicio de ocurrencia (RFC 3339). La System API agrega la zona America/Santiago para Jira.
+          example: '2026-11-27T03:00:00-03:00'
+        fechaOcurrenciaFin:
+          type: string
+          format: date-time
+          description: Fecha/hora de fin de ocurrencia (obligatoria en Jira; debe ser igual o posterior a fechaOcurrenciaIni, 422 INVALID_DATE_RANGE).
+          example: '2026-11-27T05:30:00-03:00'
+    IncidenteJiraCreatedResponse:
+      type: object
+      required:
+        - meta
+        - data
+      properties:
+        meta:
+          $ref: '#/components/schemas/Meta'
+        data:
+          type: object
+          required:
+            - issueKey
+            - issueId
+          properties:
+            issueKey:
+              type: string
+              description: Número de ticket generado en Jira.
+              example: SERINCIPRU-123
+            issueId:
+              type: string
+              description: Identificador interno del ticket en Jira.
+              example: '10042'
+            self:
+              type: string
+              description: URL REST del ticket en Jira (metadato de creación).
+              example: https://transbank.atlassian.net/rest/api/3/issue/10042
+            enlaceTicket:
+              type: string
+              description: URL navegable del ticket en Jira.
+              example: https://transbank.atlassian.net/browse/SERINCIPRU-123
+            fechaCreacion:
+              type: string
+              format: date-time
+              description: Fecha/hora de creación del ticket en Jira (RFC 3339).
+              example: '2026-12-04T10:15:30-03:00'
+    IncidenteJiraGetResponse:
+      type: object
+      required:
+        - meta
+        - data
+      properties:
+        meta:
+          $ref: '#/components/schemas/Meta'
+        data:
+          type: object
+          required:
+            - issueKey
+            - statusName
+            - statusCategory
+          properties:
+            issueKey:
+              type: string
+              description: Key del ticket consultado en Jira.
+              example: SERINCIPRU-123
+            statusId:
+              type: string
+              description: Identificador del estado del ticket en Jira.
+              example: '10001'
+            statusName:
+              type: string
+              description: Nombre del estado del ticket (puede variar según el idioma del sitio).
+              example: Abierto
+            statusCategory:
+              type: string
+              description: Categoría del estado (new | indeterminate | done, estable ante cambios de idioma).
+              enum:
+                - new
+                - indeterminate
+                - done
+              example: new
+            resolution:
+              type: string
+              nullable: true
+              description: Nombre de la resolución (null si el ticket sigue abierto).
+              example: Done
+            resolutionDate:
+              type: string
+              nullable: true
+              description: Fecha/hora de resolución (formato Jira).
+              example: '2026-12-05T18:30:00.000-0300'
+            updated:
+              type: string
+              description: Fecha/hora de la última actualización del ticket en Jira.
+              example: '2026-12-04T10:20:00.000-0300'
+            assignee:
+              type: string
+              nullable: true
+              description: Nombre visible del asignado (null si no tiene).
+              example: Santiago Perez
+            enlaceTicket:
+              type: string
+              description: URL navegable del ticket en Jira.
+              example: https://transbank.atlassian.net/browse/SERINCIPRU-123
+    CreatemetaCampo:
+      type: object
+      description: Campo del formulario de creación de Jira.
+      required:
+        - id
+        - nombre
+        - obligatorio
+        - tipo
+      properties:
+        id:
+          type: string
+          description: Identificador del campo en Jira (ej. summary, customfield_11232).
+          example: customfield_11232
+        nombre:
+          type: string
+          description: Nombre visible del campo.
+          example: Cliente Afectado
+        obligatorio:
+          type: boolean
+          description: Indica si el campo es obligatorio en el formulario.
+          example: true
+        tipo:
+          type: string
+          description: Tipo de dato del campo según el schema de Jira (string, array, date, etc.).
+          example: array
+        items:
+          type: string
+          description: Tipo de los ítems cuando el campo es un array.
+          example: option
+        custom:
+          type: string
+          description: Identificador de campo custom de Jira (ej. com.atlassian.jira.plugin.system.customfieldtypes:select).
+        valoresPermitidos:
+          type: array
+          description: Valores permitidos del campo (para campos de selección).
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+                description: Identificador de la opción en Jira.
+                example: '11832'
+              value:
+                type: string
+                description: Valor visible de la opción.
+                example: PSP
+    CreatemetaResponse:
+      type: object
+      required:
+        - meta
+        - data
+      properties:
+        meta:
+          $ref: '#/components/schemas/Meta'
+        data:
+          type: object
+          required:
+            - proyecto
+            - tipoTicket
+            - totalCampos
+            - campos
+          properties:
+            proyecto:
+              type: object
+              properties:
+                id:
+                  type: string
+                  example: '10000'
+                key:
+                  type: string
+                  example: SERINCIPRU
+                name:
+                  type: string
+                  example: Servicio Incidentes Prueba
+            tipoTicket:
+              type: object
+              properties:
+                id:
+                  type: string
+                  example: '10002'
+                name:
+                  type: string
+                  example: Incidente
+            totalCampos:
+              type: integer
+              description: Cantidad de campos del formulario.
+              example: 24
+            campos:
+              type: array
+              items:
+                $ref: '#/components/schemas/CreatemetaCampo'
+    AdjuntoJiraRequest:
+      type: object
+      required:
+        - contentVersionId
+        - fileName
+        - mimeType
+        - contenidoBase64
+      properties:
+        contentVersionId:
+          type: string
+          description: Identificador del archivo (ContentVersion) en Salesforce, para trazabilidad del reenvío selectivo.
+          example: 068Hn00000XyZabIAF
+        fileName:
+          type: string
+          description: Nombre del archivo con el que se sube a Jira.
+          example: captura.png
+        mimeType:
+          type: string
+          description: Tipo MIME del archivo (ej. image/png, application/pdf).
+          example: image/png
+        contenidoBase64:
+          type: string
+          description: Contenido del archivo codificado en base64 (descargado de Salesforce por la capa de proceso).
+          example: iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==
+    AdjuntoJiraCreatedResponse:
+      type: object
+      required:
+        - meta
+        - data
+      properties:
+        meta:
+          $ref: '#/components/schemas/Meta'
+        data:
+          type: object
+          required:
+            - contentVersionId
+            - fileName
+            - estado
+          properties:
+            contentVersionId:
+              type: string
+              description: Identificador del archivo (ContentVersion) en Salesforce.
+              example: 068Hn00000XyZabIAF
+            fileName:
+              type: string
+              description: Nombre del archivo cargado en Jira.
+              example: captura.png
+            estado:
+              type: string
+              description: Resultado de la carga del adjunto en Jira.
+              enum:
+                - OK
+              example: OK
+            idAdjunto:
+              type: string
+              description: Identificador del adjunto en Jira.
+              example: '10100'
+            fechaCarga:
+              type: string
+              format: date-time
+              description: Fecha/hora de la carga del adjunto (RFC 3339).
+              example: '2026-12-04T10:15:35-03:00'
+  responses:
+    TooManyRequests:
+      description: Too Many Requests (429) - Jira limitó la cantidad de solicitudes (rate limit). Sin reintentos automáticos (operación de escritura).
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            TooManyRequestsExample:
+              summary: Rate limit de Jira
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 502
+                    code: ORIGIN_ERROR
+                    title: Error del sistema de origen
+                    detail: Jira limitó la cantidad de solicitudes. Intente nuevamente en unos minutos.
+    BadRequest:
+      description: Bad Request - Cuerpo malformado o JSON inválido (validación de esquema previa a Jira).
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            BadRequestExample:
+              summary: JSON malformado
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 400
+                    code: BAD_REQUEST
+                    title: Solicitud inválida
+                    detail: El cuerpo de la solicitud no es un JSON válido.
+                    source:
+                      parameter: body
+    Unauthorized:
+      description: Unauthorized - Fallo de autenticación ClientIdAuth (client_id/client_secret inválidos o ausentes).
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            UnauthorizedExample:
+              summary: Credenciales inválidas
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 401
+                    code: UNAUTHORIZED
+                    title: No autenticado
+                    detail: client_id o client_secret inválidos o ausentes.
+                    source:
+                      parameter: client_id
+    Forbidden:
+      description: Forbidden - Permisos insuficientes en Jira para la operación solicitada.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            ForbiddenExample:
+              summary: Sin permisos en Jira
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 403
+                    code: FORBIDDEN
+                    title: Sin permisos
+                    detail: La cuenta de servicio de Jira no tiene permisos para crear tickets en el proyecto indicado.
+                    source:
+                      parameter: proyectoJira
+    NotFound:
+      description: Not Found - El ticket indicado no existe en Jira (issueKey inválido o eliminado).
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            NotFoundExample:
+              summary: Ticket no existe en Jira
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 404
+                    code: NOT_FOUND
+                    title: Ticket no encontrado
+                    detail: El ticket indicado no existe en Jira.
+                    source:
+                      parameter: issueKey
+    UnprocessableEntity:
+      description: Unprocessable Entity - Validaciones de negocio previas a invocar Jira (campos obligatorios, catálogos, rango de fechas).
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            valorFueraCatalogo:
+              summary: Valor fuera de catálogo
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 422
+                    code: VALUE_NOT_ALLOWED
+                    title: Valor fuera de catálogo
+                    detail: El valor recibido no pertenece al catálogo de cliente afectado.
+                    source:
+                      parameter: clienteAfectado
+            rangoFechasInvalido:
+              summary: Fecha fin anterior a fecha inicio
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 422
+                    code: INVALID_DATE_RANGE
+                    title: Rango de fechas inválido
+                    detail: La fecha final debe ser igual o posterior a la inicial.
+                    source:
+                      parameter: fechaOcurrenciaFin
+    InternalServerError:
+      description: Internal Server Error - Falla interna no controlada del servicio.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            InternalServerErrorExample:
+              summary: Error interno
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 500
+                    code: INTERNAL_ERROR
+                    title: Error interno
+                    detail: Ocurrió un error inesperado al procesar la solicitud.
+    OriginError:
+      description: Origin Error (502) - Jira devolvió una respuesta de error o falló la comunicación con el backend de Jira. Sin reintentos automáticos (operación de escritura).
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            OriginErrorExample:
+              summary: Error del origen Jira
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 502
+                    code: ORIGIN_ERROR
+                    title: Error del sistema de origen
+                    detail: Jira devolvió un error al procesar la solicitud.
+    OriginTimeout:
+      description: Origin Timeout (504) - Jira no respondió dentro del tiempo máximo de espera (10 s). El ticket puede haberse creado sin que se reciba confirmación; no se aplican reintentos automáticos.
+      headers:
+        X-Correlation-ID:
+          $ref: '#/components/headers/CorrelationIdHeader'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/TransbankErrorResponse'
+          examples:
+            OriginTimeoutExample:
+              summary: Timeout del origen Jira
+              value:
+                meta:
+                  _msgId: c1a7e0b2-5d3f-4b8a-9e21-6f4d2c8b1a90
+                  _rqDateTime: '2026-12-04T10:15:30'
+                  _transactionId: 7d0f6a52-3c1e-4b8e-9a51-2f6c1d0b9e11
+                  _version: 1.0.0
+                errors:
+                  - status: 504
+                    code: ORIGIN_TIMEOUT
+                    title: Tiempo de espera agotado
+                    detail: Jira no respondió dentro del tiempo máximo de espera. Verifique si el ticket fue creado antes de reintentar.

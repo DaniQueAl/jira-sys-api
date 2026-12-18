@@ -1,0 +1,50 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:jira="http://www.mulesoft.org/schema/mule/jira"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/jira http://www.mulesoft.org/schema/mule/jira/current/mule-jira.xsd">
+
+    <!--
+        ORQUESTADOR I-07.op3: consulta de ticket en Jira (GET /incidentes/{issueKey}).
+        - Consulta el ticket con el conector Jira Cloud (jira:get-rest-api3-issue-by-issue-id-or-key,
+          patron test-api-5 Get Issue) pidiendo solo los campos necesarios para que
+          Salesforce sincronice el estado del caso.
+        - Devuelve respuesta minima: estado, resolucion, asignado y enlace /browse.
+        - Los errores del conector (JIRA:NOT_FOUND, JIRA:UNAUTHORIZED, etc.) se traducen
+          al catalogo I-07 en global-error-handler.xml.
+    -->
+    <sub-flow name="get-incidente-orchestrator-subflow">
+        <logger level="INFO" category="${api.name}.jira" doc:name="Log inicio Get Issue"
+                message="#['Consultando ticket Jira: ' ++ (vars.issueKey default '') ++ ' - correlationId: ' ++ correlationId]"/>
+        <!-- Get Issue via conector Jira Cloud (GET /rest/api/3/issue/{issueIdOrKey}).
+             Solo los campos necesarios para la sincronizacion de estado. -->
+        <jira:get-rest-api3-issue-by-issue-id-or-key
+                config-ref="Jira_Connector_Config"
+                issueIdOrKey="#[vars.issueKey]"
+                fields="#[['status', 'resolution', 'resolutiondate', 'updated', 'assignee']]"
+                doc:name="Get Issue"/>
+        <ee:transform doc:name="Mapear respuesta 200">
+            <ee:message>
+                <ee:set-payload resource="dwl/map-jira-get-issue-response.dwl"/>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="httpStatus"><![CDATA[200]]></ee:set-variable>
+                <ee:set-variable variableName="audit"><![CDATA[%dw 2.0
+output application/java
+---
+vars.audit ++ { issueKey: payload.data.issueKey }]]></ee:set-variable>
+                <ee:set-variable variableName="outboundHeaders"><![CDATA[output application/java
+---
+{
+    "X-Correlation-ID": correlationId
+}]]></ee:set-variable>
+        </ee:variables>
+        </ee:transform>
+    </sub-flow>
+
+</mule>

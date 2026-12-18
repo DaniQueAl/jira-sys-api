@@ -1,0 +1,87 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:jira="http://www.mulesoft.org/schema/mule/jira"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/jira http://www.mulesoft.org/schema/mule/jira/current/mule-jira.xsd">
+
+    <!--
+        ORQUESTADOR I-07.op2: carga de UN adjunto al ticket (POST /rest/api/3/issue/{issueKey}/attachments).
+        - Valida issueKey y campos del adjunto (contentVersionId, fileName, mimeType, contenidoBase64).
+        - Decodifica el contenido base64 y lo entrega al conector Jira Cloud
+          (jira:create-rest-api3-issue-attachments-by-issue-id-or-key, patron test-api-5 "Add Attachment").
+          El conector arma el multipart/form-data (parte "file") y agrega el boundary:
+          NO se setea Content-Type manualmente.
+        - SIN reintentos: operacion de escritura.
+        - Responde 201 por adjunto; el 207 Multi-Status ante fallo parcial lo construye la PRC.
+        - Los errores del conector (JIRA:*) se traducen al catalogo I-07 en global-error-handler.xml.
+    -->
+    <sub-flow name="upload-adjunto-orchestrator-subflow">
+        <!-- Validaciones de entrada -->
+        <ee:transform doc:name="Validar adjunto">
+            <ee:variables>
+                <ee:set-variable variableName="validationErrors"><![CDATA[%dw 2.0
+import * from dwl::Common
+output application/java
+var req = vars.adjuntoRequest default {}
+---
+(
+    [
+        { campo: "issueKey", valor: vars.issueKey },
+        { campo: "contentVersionId", valor: req.contentVersionId },
+        { campo: "fileName", valor: req.fileName },
+        { campo: "mimeType", valor: req.mimeType },
+        { campo: "contenidoBase64", valor: req.contenidoBase64 }
+    ]
+    filter (isEmpty(($.valor default "") as String))
+    map errorInfo(400, "BAD_REQUEST", "Falta un dato obligatorio.", "El campo " ++ $.campo ++ " es obligatorio.", $.campo)
+)]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <choice doc:name="Errores de validacion?">
+            <when expression="#[sizeOf(vars.validationErrors) > 0]">
+                <set-variable variableName="errorInfo" value="#[vars.validationErrors[0]]" doc:name="errorInfo primer error"/>
+                <raise-error type="APP:VALIDATION" description="#['Validacion de adjunto fallida: ' ++ (vars.errorInfo.code default 'VALIDATION')]"/>
+            </when>
+            <otherwise>
+                <!-- Decodificar base64 a binario; el conector arma el multipart/form-data
+                     (parte "file", filename = fileName) y el boundary. -->
+                <ee:transform doc:name="Decodificar adjunto">
+                    <ee:message>
+                        <ee:set-payload><![CDATA[%dw 2.0
+output application/octet-stream
+---
+fromBase64(vars.adjuntoRequest.contenidoBase64)]]></ee:set-payload>
+                    </ee:message>
+                </ee:transform>
+                <!-- Add Attachment via conector Jira Cloud (POST /rest/api/3/issue/{issueKey}/attachments).
+                     CERO reintentos (escritura). -->
+                <jira:create-rest-api3-issue-attachments-by-issue-id-or-key
+                        config-ref="Jira_Connector_Config"
+                        issueIdOrKey="#[vars.issueKey]"
+                        fileName="#[vars.adjuntoRequest.fileName]"
+                        doc:name="Add Attachment">
+                    <jira:rest-api3-issue-attachments-content><![CDATA[#[payload]]]></jira:rest-api3-issue-attachments-content>
+                </jira:create-rest-api3-issue-attachments-by-issue-id-or-key>
+                <ee:transform doc:name="Mapear respuesta 201">
+                    <ee:message>
+                        <ee:set-payload resource="dwl/map-jira-attachment-response.dwl"/>
+                    </ee:message>
+                    <ee:variables>
+                        <ee:set-variable variableName="httpStatus"><![CDATA[201]]></ee:set-variable>
+                        <ee:set-variable variableName="outboundHeaders"><![CDATA[output application/java
+---
+{
+    "X-Correlation-ID": correlationId
+}]]></ee:set-variable>
+                    </ee:variables>
+                </ee:transform>
+            </otherwise>
+        </choice>
+    </sub-flow>
+
+</mule>

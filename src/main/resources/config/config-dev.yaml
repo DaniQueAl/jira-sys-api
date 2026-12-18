@@ -1,0 +1,41 @@
+# NON-sensitive properties for environment: DEV (jira-sys-api, I-07)
+
+api:
+  autodiscovery: "21367708"
+
+http:
+  protocol: "HTTP"
+  host: "0.0.0.0"
+  port: "8081"
+
+# Jira Cloud REST API v3 (I-07 4.3.2/4.3.3). Host por ambiente en config-<env>.yaml.
+# Patron test-api-5: el basePath incluye el cloudId del sitio en el gateway de Atlassian
+# (api.atlassian.com/ex/jira/{cloudId}); el token de cuenta de servicio solo funciona por ahi.
+  # URL base para el conector Jira (patron test-api-5): gateway de Atlassian + cloudId.
+  # El conector agrega /rest/api/3/... a este valor. El token de cuenta de servicio
+  # (formato ATSTT) SOLO funciona a traves de este gateway.
+jira:
+  host: "api.atlassian.com"
+  port: "443"
+  # URL de la API: cuenta de servicio con token acotado (ATSTT...) -> gateway de Atlassian con el cloudId del sitio
+  # (con un token clasico de usuario tambien se puede usar "https://transbankcl.atlassian.net")
+  baseUri: "https://api.atlassian.com/ex/jira/328003fb-4c5f-4696-8fed-8a26d0cc287c"
+  # URL del sitio, solo para armar enlaces /browse/{key}
+  siteUrl: "https://transbankcl.atlassian.net"
+  # Valores por defecto del endpoint /api/jira/createmeta
+  createmeta:
+    project: "SERINCIPRU"
+    issueType: "Incidente"
+
+  # Conservado para armar enlaces /browse como fallback (map-jira-issue-response.dwl)
+  basePath: "/ex/jira/328003fb-4c5f-4696-8fed-8a26d0cc287c/rest/api/3"
+  # SLA punta a punta Salesforce <= 20 s (RNF): timeout del conector 15 s.
+  # I-07 5.3: crear ticket 10 s de espera, SIN reintento automatico (evita duplicar tickets).
+  responseTimeout: "15000"
+  # Catálogos homologados I-07 (4.3.5). Formato "valor:id,valor:id" para el mapeo a {"id": ...}.
+  allowedProjects: "SERINCIPRU"
+  allowedIssueTypes: "Incidente"
+  maxSummaryLength: "255"
+  catalogo:
+    clienteAfectado: "Mas de un segmento:11831,PSP:11832,Corporaciones:11833,Micro empresas:11834,Ecommerce:11835,Empresa Pyme:11836,Grandes empresas:11837,Medianas empresas:11838,Emisores - Procesadores:11839,Marca:11840,Interno:11841"
+    tipoMitigante: "Operacional:11935,Sistemico:11936,Accion Preventiva:11937,No Aplica:11938"

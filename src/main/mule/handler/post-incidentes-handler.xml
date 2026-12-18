@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd">
+
+    <!--
+        HANDLER I-07.op1: POST /incidentes (creacion de ticket en Jira).
+        Responsabilidad unica: extraer X-Correlation-ID (o generar UUID si falta),
+        capturar el contexto de la transaccion, registrar inicio/fin y delegar al orquestador.
+        No contiene logica de negocio ni llamadas externas.
+    -->
+    <flow name="post:\incidentes:application\json:jira-sys-api-config-handler">
+        <ee:transform doc:name="Contexto de la transaccion">
+            <ee:variables>
+                <ee:set-variable variableName="rqDateTime"><![CDATA[now() as String {format: "yyyy-MM-dd'T'HH:mm:ss"}]]></ee:set-variable>
+                <ee:set-variable variableName="incidenteRequest"><![CDATA[payload]]></ee:set-variable>
+                <ee:set-variable variableName="audit"><![CDATA[%dw 2.0
+output application/java
+---
+{
+    consumer: attributes.headers.'client_id' default attributes.headers.'x-client-id',
+    numeroCaso: payload.numeroCaso,
+    issueKey: null,
+    recurso: attributes.requestPath
+}]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+        <logger level="INFO" category="${api.name}.audit" doc:name="Log inicio transaccion"
+                message='#[write({event: "REQUEST", correlationId: correlationId, numeroCaso: vars.audit.numeroCaso, recurso: vars.audit.recurso}, "application/json", {indent: false, skipNullOn: "everywhere"})]'/>
+        <flow-ref name="create-incidente-orchestrator-subflow" doc:name="Orquestador crear incidente"/>
+        <logger level="INFO" category="${api.name}.audit" doc:name="Log fin transaccion"
+                message='#[write({event: "RESPONSE", correlationId: correlationId, numeroCaso: vars.audit.numeroCaso, issueKey: vars.audit.issueKey, status: vars.httpStatus}, "application/json", {indent: false, skipNullOn: "everywhere"})]'/>
+    </flow>
+
+</mule>

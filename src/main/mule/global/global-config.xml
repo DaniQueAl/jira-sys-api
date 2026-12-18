@@ -1,0 +1,69 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns:api-gateway="http://www.mulesoft.org/schema/mule/api-gateway"
+      xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:http="http://www.mulesoft.org/schema/mule/http"
+      xmlns:jira="http://www.mulesoft.org/schema/mule/jira"
+      xmlns:apikit="http://www.mulesoft.org/schema/mule/mule-apikit"
+      xmlns:secure-properties="http://www.mulesoft.org/schema/mule/secure-properties"
+      xmlns:tls="http://www.mulesoft.org/schema/mule/tls"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/http http://www.mulesoft.org/schema/mule/http/current/mule-http.xsd
+        http://www.mulesoft.org/schema/mule/jira http://www.mulesoft.org/schema/mule/jira/current/mule-jira.xsd
+        http://www.mulesoft.org/schema/mule/mule-apikit http://www.mulesoft.org/schema/mule/mule-apikit/current/mule-apikit.xsd
+        http://www.mulesoft.org/schema/mule/secure-properties http://www.mulesoft.org/schema/mule/secure-properties/current/mule-secure-properties.xsd
+        http://www.mulesoft.org/schema/mule/api-gateway http://www.mulesoft.org/schema/mule/api-gateway/current/mule-api-gateway.xsd
+        http://www.mulesoft.org/schema/mule/tls http://www.mulesoft.org/schema/mule/tls/current/mule-tls.xsd">
+
+    <!--
+        GLOBAL CONFIG jira-sys-api (I-07 Salesforce - Jira Cloud).
+        - Inbound: HTTP Listener + APIkit Router (contrato OAS en Exchange).
+        - Outbound: conector Jira Cloud (Jira_Connector_Config) hacia Jira Cloud REST API v3.
+          SLA punta a punta Salesforce <= 20 s (RNF): responseTimeout 15000 ms.
+          CERO reintentos automaticos en creacion (POST): se evita duplicar tickets.
+        - Credenciales Jira: secure properties (config-secure-<env>.yaml).
+          mule.key NUNCA se commitea: se provee en deployment
+          (local: -Dmule.key=... ; CloudHub: property mule.key en Runtime Manager).
+    -->
+
+    <!-- ===================== PROPERTIES ===================== -->
+
+    <!-- Default local; -Dmule.env=<dev|qa|uat|preprod|prod> lo sobreescribe -->
+    <global-property name="mule.env" value="local" doc:name="Default env"/>
+
+    <configuration-properties file="config/config-common.yaml" doc:name="Common properties"/>
+    <configuration-properties file="config/config-${mule.env}.yaml" doc:name="Environment properties"/>
+
+    <secure-properties:config name="secure-properties-config"
+                              file="config/config-secure-${mule.env}.yaml"
+                              key="${mule.key}" doc:name="Secure properties">
+        <secure-properties:encrypt algorithm="AES" mode="CBC"/>
+    </secure-properties:config>
+
+    <!-- ===================== OUTBOUND (JIRA CLOUD REST API v3) ===================== -->
+
+    <!--
+        Conector Jira Cloud (patron test-api-5): autenticacion por token de cuenta de
+        servicio via basic-auth-connection (email + API token en secure properties).
+        baseUri = gateway de Atlassian con el cloudId del sitio; el conector agrega
+        /rest/api/3/... a ese valor. El conector maneja TLS con el truststore JVM
+        (no requiere truststore custom). SIN politica de reintentos: las operaciones
+        son de escritura (POST) y un reintento ante timeout podria duplicar tickets
+        en Jira (I-07 5.3: crear ticket 10 s, sin reintento).
+    -->
+    <jira:config name="Jira_Connector_Config" doc:name="Jira Connector Config"
+                 responseTimeout="${jira.responseTimeout}" responseTimeoutUnit="MILLISECONDS">
+        <jira:basic-auth-connection username="${secure::jira.auth.email}"
+                                    password="${secure::jira.auth.apiKey}"
+                                    baseUri="${jira.baseUri}"/>
+    </jira:config>
+
+    <!-- ===================== API MANAGER ===================== -->
+
+    <api-gateway:autodiscovery apiId="${api.autodiscovery}" ignoreBasePath="true"
+                               doc:name="API Autodiscovery" flowRef="jira-sys-api-main"/>
+	<global-property doc:name="Global Property" doc:id="f2d0519c-7d8d-4193-a1a1-389872aed51a" name="mule.key" value="eLfK9ooxRjE99rJO" />
+
+
+</mule>

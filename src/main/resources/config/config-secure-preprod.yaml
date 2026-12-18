@@ -1,0 +1,20 @@
+# SENSITIVE properties for environment: PREPROD
+# Cifrar con la llave del ambiente: "![valorCifrado]". Se leen con el prefijo secure::
+# TODO: los valores en texto plano son temporales para la prueba en DEV; cifrarlos antes de subir al repositorio.
+
+acl:
+  clientId: "CHANGE_ME"
+  clientSecret: "CHANGE_ME"
+
+# jira-sys-api (I-07): credenciales de la cuenta de servicio Jira (Basic auth).
+# PLACEHOLDER: reemplazar por el email real de la cuenta de servicio y su API token,
+# cifrados con la llave del ambiente antes de pasar a QA/PROD.
+jira:
+  auth:
+    email: "CHANGE_ME_SERVICE_ACCOUNT_EMAIL"
+    apiKey: "CHANGE_ME_JIRA_API_TOKEN"
+
+# Password del truststore JKS usado por el listener HTTPS.
+tls:
+  truststore:
+    password: "changeit"

@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mule xmlns="http://www.mulesoft.org/schema/mule/core"
+      xmlns:doc="http://www.mulesoft.org/schema/mule/documentation"
+      xmlns:ee="http://www.mulesoft.org/schema/mule/ee/core"
+      xmlns:jira="http://www.mulesoft.org/schema/mule/jira"
+      xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
+      xsi:schemaLocation="
+        http://www.mulesoft.org/schema/mule/core http://www.mulesoft.org/schema/mule/core/current/mule.xsd
+        http://www.mulesoft.org/schema/mule/ee/core http://www.mulesoft.org/schema/mule/ee/core/current/mule-ee.xsd
+        http://www.mulesoft.org/schema/mule/jira http://www.mulesoft.org/schema/mule/jira/current/mule-jira.xsd">
+
+    <!--
+        ORQUESTADOR I-07.op4: metadatos de creacion de tickets (GET /createmeta).
+        - Consulta el formulario de creacion con el conector Jira Cloud
+          (jira:get-rest-api3-issue-createmeta, patron test-api-5 Get Create Issue Meta).
+        - Devuelve por campo: obligatoriedad, tipo de dato y valores permitidos.
+          Sirve para validar catalogos y como prueba de conectividad.
+        - Los errores del conector (JIRA:*) se traducen al catalogo I-07 en global-error-handler.xml.
+    -->
+    <sub-flow name="get-createmeta-orchestrator-subflow">
+        <logger level="INFO" category="${api.name}.jira" doc:name="Log inicio createmeta"
+                message="#['Consultando createmeta Jira: ' ++ (vars.projectKey default '') ++ ' / ' ++ (vars.issueType default '') ++ ' - correlationId: ' ++ correlationId]"/>
+        <!-- Get Create Issue Meta via conector Jira Cloud (GET /rest/api/3/issue/createmeta). -->
+        <jira:get-rest-api3-issue-createmeta
+                config-ref="Jira_Connector_Config"
+                projectKeys="#[[vars.projectKey]]"
+                issuetypeNames="#[[vars.issueType]]"
+                expand="projects.issuetypes.fields"
+                doc:name="Get Create Issue Meta"/>
+        <ee:transform doc:name="Mapear respuesta 200">
+            <ee:message>
+                <ee:set-payload resource="dwl/map-jira-createmeta-response.dwl"/>
+            </ee:message>
+            <ee:variables>
+                <ee:set-variable variableName="httpStatus"><![CDATA[200]]></ee:set-variable>
+                <ee:set-variable variableName="outboundHeaders"><![CDATA[output application/java
+---
+{
+    "X-Correlation-ID": correlationId
+}]]></ee:set-variable>
+            </ee:variables>
+        </ee:transform>
+    </sub-flow>
+
+</mule>

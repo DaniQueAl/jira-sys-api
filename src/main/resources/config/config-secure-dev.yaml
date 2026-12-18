@@ -1,0 +1,20 @@
+# SENSITIVE properties for environment: DEV
+# Cifrar con la llave del ambiente: "![valorCifrado]". Se leen con el prefijo secure::
+# TODO: los valores en texto plano son temporales para la prueba en DEV; cifrarlos antes de subir al repositorio.
+
+acl:
+  clientId: "ab66b0c26d4d4f77a9dc8c4eaeadfe44"
+  clientSecret: "c831730de3744914aDd240c6670fc9aF"
+
+# jira-sys-api (I-07): credenciales de la cuenta de servicio Jira (Basic auth).
+# Cuenta de servicio con token acotado (patron test-api-5); SOLO funciona via
+# gateway api.atlassian.com/ex/jira/{cloudId}. Cifrar antes de pasar a QA/PROD.
+jira:
+  auth:
+    email: "![ZDTmN/MwO8Nasw4EIUsUQuXVxqZww3YIYsnwjluaafPwv7AhxG2RqhDMMemvUNW15JrPkgy10bObCGu6GUKUlA==]"
+    apiKey: "![bchL2hm4PIiEa8ywuilfWf1MqnWfZbGrQ7wqnaCAFzl9BuOYVlWuCMg9EVdS5AuP29h9a3almfQLrZURBhmStMYGYqQ1IbvSrwiodGjvSdSHlused9rTIamRqN2khXC7Ko9wNmZsI+9F1uOblh6DrBd7J4r0Wm35slsAbjZI8VZw+Z34fPpy4iCE6eP4cIrc3blXzm/yQ5USeBKPulraKKDTyQ3LKX3Vs2tK+VVKERoGnRN8tAE3kX6P7FGmBanLc2U9fya8aPzmFRUYPlRQew==]"
+
+# Password del truststore JKS usado por el listener HTTPS.
+tls:
+  truststore:
+    password: "changeit"
